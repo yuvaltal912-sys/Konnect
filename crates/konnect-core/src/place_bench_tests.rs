@@ -511,6 +511,7 @@ fn board_plan(
         ai_board,
         caller_held,
         hold: board.hold_rules(),
+        turn_held: Default::default(),
         schematic: None,
         routed: Routed::Every,
     }

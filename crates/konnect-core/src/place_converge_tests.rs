@@ -1818,6 +1818,47 @@ fn with_turn_parts_off_every_part_keeps_its_rotation() {
         .any(|p| p.rotation != model.parts[index_of(&model, &p.reference)].rotation_deg));
 }
 
+#[test]
+fn a_part_in_hold_rotation_moves_but_keeps_its_rotation() {
+    let mut model = demo_with_pairs();
+    // Without the hold, the run turns some parts: those are the ones to hold.
+    let (free, _) = run(&model, Some(&demo_hoods()), 4, &quick(0));
+    let turned: Vec<usize> = free
+        .placements
+        .iter()
+        .map(|p| index_of(&model, &p.reference))
+        .filter(|&i| {
+            free.placements.iter().any(|p| {
+                index_of(&model, &p.reference) == i && p.rotation != model.parts[i].rotation_deg
+            })
+        })
+        .collect();
+    assert!(
+        !turned.is_empty(),
+        "the control: an unheld run turns a part"
+    );
+    model.turn_held = (0..model.parts.len())
+        .map(|i| turned.contains(&i))
+        .collect();
+    let (held, trace) = run(&model, Some(&demo_hoods()), 4, &quick(0));
+    assert!(trace.converged());
+    for placement in &held.placements {
+        let p = index_of(&model, &placement.reference);
+        if model.turn_held[p] {
+            assert_eq!(
+                placement.rotation, model.parts[p].rotation_deg,
+                "{}",
+                placement.reference
+            );
+        }
+    }
+    // A held part is still free to move.
+    assert!(held
+        .placements
+        .iter()
+        .any(|p| model.turn_held[index_of(&model, &p.reference)]));
+}
+
 /// `jobs` run on a pool of `threads` scoped threads from one atomic counter, each the
 /// written board of its run, in job order.
 fn pooled_runs(

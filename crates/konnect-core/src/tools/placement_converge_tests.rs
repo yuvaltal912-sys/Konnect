@@ -54,7 +54,14 @@ fn the_tool_is_registered_live_only_in_the_placement_toolset_with_a_closed_schem
         .collect();
     assert_eq!(
         properties,
-        BTreeSet::from(["board", "effort", "fastroute_path", "run_id", "wait_s"])
+        BTreeSet::from([
+            "board",
+            "effort",
+            "fastroute_path",
+            "hold_rotation",
+            "run_id",
+            "wait_s"
+        ])
     );
     // Neither is required: a call gives board to start a run or run_id to report one.
     assert!(tool.input_schema.get("required").is_none());

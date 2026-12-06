@@ -362,6 +362,7 @@ pub(crate) fn setup(time_limit_s: u64) -> Setup {
         ai_board: None,
         caller_held: BTreeSet::new(),
         hold: HoldRules::default(),
+        turn_held: Default::default(),
         schematic: None,
         routed: Routed::Every,
     };

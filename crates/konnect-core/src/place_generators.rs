@@ -157,6 +157,9 @@ pub(crate) struct BoardModel {
     /// Each part's pad count (a turn needs exactly 2). Added to the skeleton for the
     /// same reason.
     pub pad_counts: Vec<usize>,
+    /// Parts that may move but keep their rotation (the caller's `hold_rotation`).
+    /// Empty: none. Indexed like `parts` when set.
+    pub turn_held: Vec<bool>,
     /// The input board's own hard failures that name a movable part (kind and sorted
     /// references), P1's yardstick: a candidate fails P1 only on one that is not among
     /// them. Empty from `board_model`, which does not evaluate; `place_search::search`
@@ -284,6 +287,7 @@ pub(crate) fn board_model(text: &str, held: HeldSet, intent: Intent) -> anyhow::
         intent,
         footprint_ids,
         pad_counts,
+        turn_held: Vec::new(),
         input_failures: Vec::new(),
         clearances: Clearances::default(),
         part_sides,

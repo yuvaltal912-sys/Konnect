@@ -849,6 +849,7 @@ impl<'a> CostModel<'a> {
             .map(|i| {
                 params.turn_parts
                     && model.movable[i]
+                    && !model.turn_held.get(i).copied().unwrap_or(false)
                     && on_quarter_turns(model.parts[i].rotation_deg)
             })
             .collect();
