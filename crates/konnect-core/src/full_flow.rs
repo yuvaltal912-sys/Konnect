@@ -908,6 +908,9 @@ pub(crate) struct FlowRecord {
     pub start_approvals: Approvals,
     pub effort: String,
     pub placement_effort: String,
+    /// References the placement search may move but never turn (`hold_rotation`).
+    #[serde(default)]
+    pub hold_rotation: Vec<String>,
     /// The fastroute binary P0 located (path, version, source).
     pub fastroute: Value,
     /// `canonical_sha256` of the live text when the plan was read.
