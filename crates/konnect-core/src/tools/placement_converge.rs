@@ -92,7 +92,8 @@ pub(crate) fn tools() -> Vec<ToolDef> {
          only board open: its live text and KiCad's own routing rules are read at the start \
          (twice, and both reads must agree). Every footprint KiCad marks locked stays where \
          it is (lock the parts that are fixed first), and so does a part with no pad on a \
-         net; every other part may move and turn. On a scratch copy in Konnect's state folder, two generator \
+         net; every other part may move and turn, except that a part listed in \
+         `hold_rotation` moves but keeps its rotation. On a scratch copy in Konnect's state folder, two generator \
          families make the starts, the convergent search refines the best of them until \
          its stop rules end it (it stops when the cost stops falling, not after a time or a \
          count), and its first three candidates are routed with fastroute at `effort` \
@@ -122,6 +123,11 @@ pub(crate) fn tools() -> Vec<ToolDef> {
                     "enum": ["fast", "m", "h", "xh"],
                     "default": "m",
                     "description": "With board only. The routing effort of each of the three ranking calls: fast = 2 runs at once, m = 240 s, h = 720 s, xh = 1320 s."
+                },
+                "hold_rotation": {
+                    "type": "array",
+                    "items": { "type": "string" },
+                    "description": "With board only. References that may move but keep their current rotation, such as a connector whose orientation is fixed. Unlike a KiCad lock, the part still moves on the board."
                 },
                 "fastroute_path": {
                     "type": "string",
@@ -199,8 +205,10 @@ async fn handle_plan_convergent_placement(
         Err(refusal) => return Ok(refusal),
     };
     let live_text = live.text.clone();
-    let PreparedSearch { plan, routing, .. } =
-        prepare_search(ctx, &folder, &board, &live, call.effort, &binary.path)?;
+    let PreparedSearch {
+        mut plan, routing, ..
+    } = prepare_search(ctx, &folder, &board, &live, call.effort, &binary.path)?;
+    plan.turn_held = call.hold_rotation.clone();
     let planned = Planned::of(&live_text)?;
     let fastroute = json!({
         "path": binary.path.display().to_string(),
@@ -292,7 +300,7 @@ fn read_request(args: &Value) -> Result<Request, CallToolResult> {
         }
         return read_arguments(args).map(Request::Start);
     };
-    for other in ["board", "effort", "fastroute_path"] {
+    for other in ["board", "effort", "fastroute_path", "hold_rotation"] {
         if args.get(other).is_some() {
             return Err(invalid_arg(
                 other,
@@ -323,6 +331,7 @@ struct Call {
     board: PathBuf,
     effort: Effort,
     fastroute_path: Option<PathBuf>,
+    hold_rotation: BTreeSet<String>,
 }
 
 /// `board` (a `.kicad_pcb` path), `effort` (`fast`, `m`, `h` or `xh`, default `m`)
@@ -354,10 +363,23 @@ fn read_arguments(args: &Value) -> Result<Call, CallToolResult> {
                 .ok_or_else(|| invalid_arg("fastroute_path", "must be a non-empty path"))?,
         ),
     };
+    let hold_rotation = match args.get("hold_rotation") {
+        None => BTreeSet::new(),
+        Some(value) => value
+            .as_array()
+            .and_then(|items| {
+                items
+                    .iter()
+                    .map(|item| item.as_str().filter(|r| !r.is_empty()).map(str::to_string))
+                    .collect::<Option<BTreeSet<String>>>()
+            })
+            .ok_or_else(|| invalid_arg("hold_rotation", "must be a list of references"))?,
+    };
     Ok(Call {
         board,
         effort,
         fastroute_path,
+        hold_rotation,
     })
 }
 
@@ -558,6 +580,7 @@ pub(crate) fn tool_plan(
         ai_board: None,
         caller_held: BTreeSet::new(),
         hold: HoldRules::locks_only(),
+        turn_held: Default::default(),
         schematic,
         routed: Routed::ConvergeOnly,
     }

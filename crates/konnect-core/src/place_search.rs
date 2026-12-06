@@ -263,6 +263,8 @@ pub(crate) struct Plan {
     /// The rules that hold a part besides KiCad's lock and the caller's list
     /// (`HoldRules::default()`, or `HoldRules::locks_only()` in the owner's flow).
     pub hold: HoldRules,
+    /// References that may move but keep their rotation (the tool's `hold_rotation`).
+    pub turn_held: BTreeSet<String>,
     /// The root schematic whose neighbourhoods family C and the measure read; `None`:
     /// the one beside `route.board` (`<board>.kicad_sch`), as the bench lays it out. The
     /// placement tool names the owner's own, beside his board (Row CT, T6).
@@ -1712,6 +1714,18 @@ pub(crate) fn search_model(
     };
     let mut model = board_model(&text, held, intent)?;
     model.input_failures = input_failures;
+    if let Some(unknown) = plan
+        .turn_held
+        .iter()
+        .find(|reference| !model.references.contains(reference))
+    {
+        anyhow::bail!("hold_rotation names {unknown}, which is not a footprint on the board.");
+    }
+    model.turn_held = model
+        .references
+        .iter()
+        .map(|reference| plan.turn_held.contains(reference))
+        .collect();
     model.clearances = Clearances::from_inputs(&plan.route.rules, &plan.route.options);
     // Family C reads the neighbourhoods the measure reads (design C11), and none when
     // the schematic cannot be read.
