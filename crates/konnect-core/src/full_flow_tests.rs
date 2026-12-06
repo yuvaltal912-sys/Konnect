@@ -44,6 +44,7 @@ fn flow() -> FlowRecord {
         start_approvals: Approvals::default(),
         effort: "m".to_string(),
         placement_effort: "m".to_string(),
+        hold_rotation: Vec::new(),
         fastroute: json!({}),
         planned_from: "plan".to_string(),
         routing_items: 12,

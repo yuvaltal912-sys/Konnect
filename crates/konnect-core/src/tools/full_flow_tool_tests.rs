@@ -291,6 +291,7 @@ fn planned() -> Planned {
         start_approvals: Approvals::default(),
         effort: "m".to_string(),
         placement_effort: "m".to_string(),
+        hold_rotation: Vec::new(),
         fastroute: json!({ "path": "/fr/fastroute" }),
         planned_from: crate::board_identity::canonical_sha256(BOARD_TEXT).unwrap(),
         routing_items: 12,
@@ -485,6 +486,7 @@ fn start_call(board: &Path) -> StartCall {
         board: board.to_path_buf(),
         effort: None,
         placement_effort: None,
+        hold_rotation: Vec::new(),
         fastroute_path: None,
         steps: Steps::default(),
         approve: Approvals::default(),
@@ -2708,4 +2710,17 @@ fn record_names_name_nets_and_rails() {
         ]),
         ["12V", "rail VIN"]
     );
+}
+
+#[test]
+fn a_start_reads_hold_rotation_and_refuses_a_bad_one() {
+    let call =
+        read_start(&json!({ "board": "/x/b.kicad_pcb", "hold_rotation": ["J1", "J2"] })).unwrap();
+    assert_eq!(call.hold_rotation, vec!["J1".to_string(), "J2".to_string()]);
+    assert!(read_start(&json!({ "board": "/x/b.kicad_pcb" }))
+        .unwrap()
+        .hold_rotation
+        .is_empty());
+    assert!(read_start(&json!({ "board": "/x/b.kicad_pcb", "hold_rotation": "J1" })).is_err());
+    assert!(read_start(&json!({ "board": "/x/b.kicad_pcb", "hold_rotation": [""] })).is_err());
 }

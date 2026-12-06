@@ -83,7 +83,7 @@ const ROUTE_FILE: &str = "route.json";
 
 const DESCRIPTION: &str = "Take a board from placement through pours to routing in one tracked job (Row FF). \
 The board must be open in KiCad's PCB editor, alone, with no unsaved changes. A start call (board, and optionally effort, \
-placement_effort, fastroute_path, steps, approve) returns at once with a run_id; a report call (run_id, wait_s up to 600) \
+placement_effort, hold_rotation, fastroute_path, steps, approve) returns at once with a run_id; a report call (run_id, wait_s up to 600) \
 gives the progress and, at the end, the whole result. The flow first plans on scratch copies: Row CT's placement search \
 (plan_convergent_placement, its candidates routed at placement_effort), the pours on the board it would build \
 (plan_pours), an export check of that board, and the track widths (Row TW: each supply's current from the design \
@@ -122,6 +122,7 @@ fn schema() -> Value {
             "board": { "type": "string", "description": "Start: the .kicad_pcb open in KiCad's PCB editor" },
             "effort": { "description": "Start: the final routing's effort. Default: the user config routing.effort, else m", "type": "string", "enum": ["fast", "m", "h", "xh"] },
             "placement_effort": { "description": "Start: the effort at which the placement candidates are routed. Default m", "type": effort["type"], "enum": effort["enum"] },
+            "hold_rotation": { "type": "array", "items": { "type": "string" }, "description": "Start: references the placement search may move but never turn, as plan_convergent_placement's hold_rotation" },
             "fastroute_path": { "type": "string", "minLength": 1, "description": "Start: the fastroute binary, as route_specctra_dsn reads it" },
             "steps": {
                 "type": "object",
@@ -198,16 +199,18 @@ struct StartCall {
     board: PathBuf,
     effort: Option<String>,
     placement_effort: Option<String>,
+    hold_rotation: Vec<String>,
     fastroute_path: Option<PathBuf>,
     steps: Steps,
     approve: Approvals,
 }
 
 /// The arguments of each form, in the order the refusal names them.
-const START_ONLY: [&str; 6] = [
+const START_ONLY: [&str; 7] = [
     "board",
     "effort",
     "placement_effort",
+    "hold_rotation",
     "fastroute_path",
     "steps",
     "approve",
@@ -329,10 +332,23 @@ fn read_start(args: &Value) -> Result<StartCall, CallToolResult> {
         Some(value) => serde_json::from_value(value.clone())
             .map_err(|error| invalid_arg("approve", &format!("{error}")))?,
     };
+    let hold_rotation: Vec<String> = match args.get("hold_rotation").filter(|v| !v.is_null()) {
+        None => Vec::new(),
+        Some(value) => value
+            .as_array()
+            .and_then(|items| {
+                items
+                    .iter()
+                    .map(|item| item.as_str().filter(|r| !r.is_empty()).map(str::to_string))
+                    .collect::<Option<Vec<String>>>()
+            })
+            .ok_or_else(|| invalid_arg("hold_rotation", "must be a list of references"))?,
+    };
     Ok(StartCall {
         board,
         effort: effort("effort")?,
         placement_effort: effort("placement_effort")?,
+        hold_rotation,
         fastroute_path: args["fastroute_path"].as_str().map(PathBuf::from),
         steps,
         approve,
@@ -963,6 +979,7 @@ async fn start(
             .placement_effort
             .clone()
             .unwrap_or_else(|| "m".to_string()),
+        hold_rotation: call.hold_rotation.clone(),
         fastroute: Value::Null,
         planned_from: pre.planned_from,
         routing_items: pre.routing_items,
@@ -1437,7 +1454,8 @@ async fn placement(
     let effort = crate::route_search::Effort::parse(&flow.placement_effort)
         .unwrap_or(crate::route_search::Effort::M);
     let fastroute = PathBuf::from(flow.fastroute["path"].as_str().unwrap_or_default());
-    let prepared = prepare_search(ctx, &search, &board, &live, effort, &fastroute)?;
+    let mut prepared = prepare_search(ctx, &search, &board, &live, effort, &fastroute)?;
+    prepared.plan.turn_held = flow.hold_rotation.iter().cloned().collect();
     let routing: Arc<dyn RouteCall> = if cache.before_zones.is_empty() {
         Arc::clone(&prepared.routing)
     } else {
