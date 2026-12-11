@@ -1,7 +1,8 @@
 //! Row ZR, stage ZR0b: the ground vias of the winning session that the filled pours make
 //! redundant are removed, each with the wires that end at it, with KiCad's own refill and
 //! DRC, the pours' fill and the judge's own measures as the test
-//! (docs/ZONE_ROUTING_DESIGN.md, "ZR0b").
+//! (docs/ZONE_ROUTING_DESIGN.md, "ZR0b"). Stage ZR0c: then the other ground tracks, a
+//! whole [`Chain`] at a time, under the same test ("ZR0c" there).
 //!
 //! Nothing here writes to the user's board or project: every board is a scratch copy
 //! under the search folder's `judge` folder.
@@ -453,6 +454,109 @@ pub(crate) fn wires_ending_at(units: &[Unit], via: usize, removed: &BTreeSet<usi
         .collect()
 }
 
+/// One chain (ZR0c, P2'): ground wire units joined end to end through points where
+/// exactly two of the net's wires meet and no via of the net stands. Its `wires` are
+/// indices into the units, in path order; `length_mm` is their summed length.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Chain {
+    pub wires: Vec<usize>,
+    pub length_mm: f64,
+}
+
+/// The chains of the wire units of `units` that are not in `removed`, longest first
+/// (ties: the text position of the chain's earliest block). A wire whose `ends` is
+/// `None` (a `qarc`, numbers that are not whole) is in no chain. A via of the net that
+/// is not removed splits chains at its point, as does a point where one or three or
+/// more of the net's wires end. A closed ring of pass-through points is one chain.
+/// Deterministic: no clock, no random number.
+pub(crate) fn chains(units: &[Unit], removed: &BTreeSet<usize>) -> Vec<Chain> {
+    type Point<'a> = (&'a str, [i64; 2]);
+    let live: Vec<usize> = (0..units.len())
+        .filter(|index| !removed.contains(index))
+        .filter(|&index| units[index].kind == UnitKind::Wire && units[index].ends.is_some())
+        .collect();
+    let mut at: BTreeMap<Point<'_>, Vec<usize>> = BTreeMap::new();
+    for &wire in &live {
+        let unit = &units[wire];
+        for end in unit.ends.into_iter().flatten() {
+            at.entry((unit.net.as_str(), end)).or_default().push(wire);
+        }
+    }
+    let vias: BTreeSet<Point<'_>> = (0..units.len())
+        .filter(|index| !removed.contains(index))
+        .filter_map(|index| {
+            let unit = &units[index];
+            (unit.kind == UnitKind::Via)
+                .then_some(unit.at)
+                .flatten()
+                .map(|point| (unit.net.as_str(), point))
+        })
+        .collect();
+    // The other wire at a pass-through point, `None` at any other point.
+    let through = |point: &Point<'_>, from: usize| -> Option<usize> {
+        if vias.contains(point) {
+            return None;
+        }
+        match at.get(point).map(Vec::as_slice) {
+            Some(&[a, b]) if a != b => Some(if a == from { b } else { a }),
+            _ => None,
+        }
+    };
+    let other_end = |wire: usize, point: [i64; 2]| -> [i64; 2] {
+        let [a, b] = units[wire].ends.expect("a chain wire has ends");
+        if a == point {
+            b
+        } else {
+            a
+        }
+    };
+    let mut seen: BTreeSet<usize> = BTreeSet::new();
+    let mut out = Vec::new();
+    for &start in &live {
+        if !seen.insert(start) {
+            continue;
+        }
+        let net = units[start].net.as_str();
+        let [first, last] = units[start].ends.expect("a live wire has ends");
+        let mut sides: [Vec<usize>; 2] = [Vec::new(), Vec::new()];
+        for (side, end) in [first, last].into_iter().enumerate() {
+            let (mut wire, mut point) = (start, end);
+            while let Some(next) = through(&(net, point), wire) {
+                if !seen.insert(next) {
+                    break;
+                }
+                point = other_end(next, point);
+                wire = next;
+                sides[side].push(next);
+            }
+        }
+        let [before, after] = sides;
+        let wires: Vec<usize> = before
+            .into_iter()
+            .rev()
+            .chain(std::iter::once(start))
+            .chain(after)
+            .collect();
+        // Folded from +0.0 (an empty `sum` of f64 is -0.0).
+        let length_mm = wires.iter().fold(0.0, |mm, &w| mm + units[w].length_mm);
+        out.push(Chain { wires, length_mm });
+    }
+    let first_byte = |chain: &Chain| {
+        chain
+            .wires
+            .iter()
+            .filter_map(|&w| units[w].spans.first().map(|span| span.0))
+            .min()
+            .unwrap_or(usize::MAX)
+    };
+    out.sort_by(|a, b| {
+        b.length_mm
+            .total_cmp(&a.length_mm)
+            .then_with(|| first_byte(a).cmp(&first_byte(b)))
+    });
+    out
+}
+
 /// What the prune reads from the audit's JSON. A value the audit did not give is `None`.
 /// - `ground`: the names in `net_roles.ground.nets` (P3).
 /// - `unstitched_layer_changes`: `metrics["3.2.unstitched_layer_changes"]`.
@@ -732,6 +836,12 @@ pub(crate) struct Pruned {
     /// refused; an importer refusal is the clause `importer`).
     pub kept_with: BTreeMap<String, usize>,
     pub kept_alone: BTreeMap<String, usize>,
+    /// ZR0c: the chains the chain pass tried and removed, and for the chains it refused
+    /// how many had each clause refuse them (a refused chain counts once under every
+    /// clause, even when the via sweep after the pass takes some of its wires).
+    pub chains_tried: usize,
+    pub chains_removed: usize,
+    pub kept_chains: BTreeMap<String, usize>,
     /// The last accepted state (the original when nothing was removed).
     pub last: Checked,
 }
@@ -755,6 +865,9 @@ struct Run<'a> {
     checks: usize,
     /// The key clause (c) reads (PK12).
     rank: RankMode,
+    /// ZR0c: the chains the chain pass tried and removed.
+    chains_tried: usize,
+    chains_removed: usize,
 }
 
 /// Why the loop stopped early.
@@ -799,12 +912,13 @@ impl Run<'_> {
         &mut self,
         last_with: &mut BTreeMap<usize, BTreeSet<String>>,
         last_alone: &mut BTreeMap<usize, BTreeSet<String>>,
+        max_sweeps: usize,
     ) -> std::result::Result<(), Stop> {
         let vias: Vec<usize> = (0..self.units.len())
             .filter(|&index| self.units[index].kind == UnitKind::Via)
             .collect();
         let mut finals: BTreeSet<usize> = BTreeSet::new();
-        for _ in 0..VIA_SWEEPS {
+        for _ in 0..max_sweeps {
             let mut removed_one = false;
             for &via in &vias {
                 if self.removed.contains(&via) || finals.contains(&via) {
@@ -814,6 +928,10 @@ impl Run<'_> {
                     .into_iter()
                     .collect();
                 with.insert(via);
+                if with.len() == 1 {
+                    // Its wires are gone (ZR0c's chains): no with-wires clause stands.
+                    last_with.remove(&via);
+                }
                 if with.len() > 1 {
                     match self.attempt(&with).await? {
                         Attempt::Accepted(checked) => {
@@ -848,6 +966,48 @@ impl Run<'_> {
     }
 }
 
+impl Run<'_> {
+    /// ZR0c's chain pass: one pass over [`chains`] of the units not removed, longest
+    /// first; each chain is checked whole and taken when [`refusals`] is empty. A refused
+    /// chain's clauses go to `last_chain` (one entry a refused chain, kept whatever the
+    /// extra via sweep later takes of its wires). A chain counts as tried
+    /// once its check is made (a stop before the check does not count it).
+    async fn chain_pass(
+        &mut self,
+        last_chain: &mut Vec<BTreeSet<String>>,
+    ) -> std::result::Result<(), Stop> {
+        for chain in chains(self.units, &self.removed) {
+            let with: BTreeSet<usize> = chain.wires.iter().copied().collect();
+            let attempt = self.attempt(&with).await?;
+            self.chains_tried += 1;
+            match attempt {
+                Attempt::Accepted(checked) => {
+                    self.accept(with, checked);
+                    self.chains_removed += 1;
+                }
+                Attempt::Refused(clauses) => last_chain.push(clauses),
+            }
+        }
+        Ok(())
+    }
+
+    /// The whole loop: the via sweeps, the chain pass, then one more via sweep when the
+    /// chain pass removed a chain.
+    async fn phases(
+        &mut self,
+        last_with: &mut BTreeMap<usize, BTreeSet<String>>,
+        last_alone: &mut BTreeMap<usize, BTreeSet<String>>,
+        last_chain: &mut Vec<BTreeSet<String>>,
+    ) -> std::result::Result<(), Stop> {
+        self.sweeps(last_with, last_alone, VIA_SWEEPS).await?;
+        self.chain_pass(last_chain).await?;
+        if self.chains_removed > 0 {
+            self.sweeps(last_with, last_alone, 1).await?;
+        }
+        Ok(())
+    }
+}
+
 /// How many of the vias that stayed had each clause in their last attempt.
 fn kept(
     last: &BTreeMap<usize, BTreeSet<String>>,
@@ -877,8 +1037,11 @@ fn kept(
 ///    `current` is that check. Else its clauses are the via's alone clauses, and when
 ///    they hold `unconnected` or `fill` the via is final (P6).
 ///    An importer refusal is a refused attempt (clause `importer`), never final.
-/// 3. Before every check: when `checks == MAX_CHECKS` the loop ends `check_cap`.
-/// 4. A check that returns an error ends the loop `check_error` with the state accepted
+/// 3. ZR0c: one pass over [`chains`] of the units not removed, longest first: each
+///    chain is checked whole and taken when [`refusals`] is empty, else its clauses are
+///    the chain's. When the pass removed a chain, one more via sweep as in 2.
+/// 4. Before every check: when `checks == MAX_CHECKS` the loop ends `check_cap`.
+/// 5. A check that returns an error ends the loop `check_error` with the state accepted
 ///    so far (P10).
 ///
 /// So `current` is always the result of one real check of exactly `removed`; by (a),
@@ -902,10 +1065,16 @@ pub(crate) async fn prune_loop(
         removed: BTreeSet::new(),
         checks: 0,
         rank,
+        chains_tried: 0,
+        chains_removed: 0,
     };
     let mut last_with = BTreeMap::new();
     let mut last_alone = BTreeMap::new();
-    let (ended_by, error) = match run.sweeps(&mut last_with, &mut last_alone).await {
+    let mut last_chain = Vec::new();
+    let (ended_by, error) = match run
+        .phases(&mut last_with, &mut last_alone, &mut last_chain)
+        .await
+    {
         Ok(()) => ("done", None),
         Err(Stop::Cap) => ("check_cap", None),
         Err(Stop::Error(error)) => ("check_error", Some(error)),
@@ -913,6 +1082,15 @@ pub(crate) async fn prune_loop(
     Pruned {
         kept_with: kept(&last_with, &run.removed),
         kept_alone: kept(&last_alone, &run.removed),
+        chains_tried: run.chains_tried,
+        chains_removed: run.chains_removed,
+        kept_chains: last_chain
+            .iter()
+            .flatten()
+            .fold(BTreeMap::new(), |mut out, clause| {
+                *out.entry(clause.clone()).or_insert(0) += 1;
+                out
+            }),
         removed: run.removed,
         checks: run.checks,
         ended_by,
@@ -1106,6 +1284,14 @@ pub(crate) struct PruneRecord {
     /// For the vias that stayed, the clauses that refused them ([`Pruned`]).
     pub vias_kept_with: BTreeMap<String, usize>,
     pub vias_kept_alone: BTreeMap<String, usize>,
+    /// ZR0c: the ground wire chains of the session before the loop, the chains its chain
+    /// pass tried and removed, and for the chains that stayed the clauses that refused
+    /// them. A removed chain's wires and length are in `wires_removed` and
+    /// `track_mm_removed`.
+    pub chains_before: usize,
+    pub chains_tried: usize,
+    pub chains_removed: usize,
+    pub chains_kept: BTreeMap<String, usize>,
     /// The KiCad refills and DRCs that gave a report the prune read: the original's
     /// check, every candidate the importer took, and the full judge's refill, its
     /// stitching rounds and its length probe. A refill whose report could not be read is
@@ -1136,6 +1322,10 @@ impl PruneRecord {
             track_mm_removed: 0.0,
             vias_kept_with: BTreeMap::new(),
             vias_kept_alone: BTreeMap::new(),
+            chains_before: 0,
+            chains_tried: 0,
+            chains_removed: 0,
+            chains_kept: BTreeMap::new(),
             checks: 0,
             audits: 0,
             ended_by: None,
@@ -1387,8 +1577,12 @@ async fn decide_with(
         }
     };
     record.vias_before = units.iter().filter(|u| u.kind == UnitKind::Via).count();
-    if record.vias_before == 0 {
-        return Decision::of(record.ended("skipped", "no via on a ground pour net".to_string()));
+    record.chains_before = chains(&units, &BTreeSet::new()).len();
+    if record.vias_before == 0 && record.chains_before == 0 {
+        return Decision::of(record.ended(
+            "skipped",
+            "no via and no wire chain on a ground pour net".to_string(),
+        ));
     }
 
     // 4. The loop.
@@ -1405,6 +1599,9 @@ async fn decide_with(
     record.track_mm_removed = (track_mm * 1000.0).round() / 1000.0;
     record.vias_kept_with = pruned.kept_with.clone();
     record.vias_kept_alone = pruned.kept_alone.clone();
+    record.chains_tried = pruned.chains_tried;
+    record.chains_removed = pruned.chains_removed;
+    record.chains_kept = pruned.kept_chains.clone();
     record.ended_by = Some(pruned.ended_by);
     if pruned.removed.is_empty() {
         return Decision::of(record.ended("nothing_removed", pruned.error));

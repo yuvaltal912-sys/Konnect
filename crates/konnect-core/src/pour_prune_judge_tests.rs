@@ -981,9 +981,12 @@ async fn the_other_skips_say_why_and_change_nothing() {
             Box::new(|_: &mut H, outcome: &mut SearchOutcome| outcome.winner = None),
         ),
         (
-            "no via on a ground pour net",
+            "no via and no wire chain on a ground pour net",
             Box::new(|h: &mut H, _: &mut SearchOutcome| {
-                h.session(FIXTURE_SES);
+                // The fixture's session without its GND net block: no ground copper.
+                let from = FIXTURE_SES.find("      (net GND\n").unwrap();
+                let to = from + FIXTURE_SES[from..].find("\n      )\n").unwrap() + 9;
+                h.session(&format!("{}{}", &FIXTURE_SES[..from], &FIXTURE_SES[to..]));
             }),
         ),
         (
@@ -1014,6 +1017,24 @@ async fn the_other_skips_say_why_and_change_nothing() {
         assert_eq!(outcome_json(&outcome), before, "{why}");
         assert_no_prune_files(&h);
     }
+}
+
+/// ZR0c: a winner with a ground wire and no ground via is no longer skipped: its wire
+/// chain is tried, and goes when the checks allow it. Control: the skip rule of ZR0b
+/// (no via) would skip it.
+#[tokio::test]
+async fn a_winner_with_a_ground_wire_and_no_via_has_its_chain_tried() {
+    let mut h = H::new(drc(&[], &[]));
+    h.session(FIXTURE_SES);
+    let tools = Arc::new(Tools::clean());
+    let mut outcome = searched(&h, &tools).await;
+    let record = prune(&h, &tools, &mut outcome).await;
+    assert_eq!(record.outcome, "pruned", "{record:?}");
+    assert_eq!(record.vias_before, 0);
+    assert_eq!(record.chains_before, 1);
+    assert_eq!(record.chains_removed, 1);
+    assert_eq!(record.wires_removed, 1);
+    assert!(record.track_mm_removed > 0.0);
 }
 
 /// P3: the audit's role list decides, not the name. A pour net named like a ground (VSS)
@@ -1251,8 +1272,12 @@ async fn a_via_whose_removal_loses_a_fill_piece_stays_with_fill() {
     .await;
     assert_eq!(pruned.removed, BTreeSet::from([vias[1]]), "{pruned:?}");
     assert_eq!(pruned.kept_alone, BTreeMap::from([("fill".to_string(), 1)]));
-    assert_eq!(pruned.checks, 2, "the first via is final: not asked again");
-    assert_eq!(h.calls().len(), 3);
+    // ZR0c: the chain pass then tries the fixture's own ground wire once; it stays, so
+    // no via sweep follows and the first via, final, is never asked again.
+    assert_eq!(pruned.chains_tried, 1);
+    assert_eq!(pruned.chains_removed, 0);
+    assert_eq!(pruned.checks, 3, "the first via is final: not asked again");
+    assert_eq!(h.calls().len(), 4);
 }
 
 impl H {

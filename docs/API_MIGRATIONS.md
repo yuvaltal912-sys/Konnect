@@ -455,6 +455,21 @@ renamed, and no gate, rank or routing changes.
   before this change still reads: `damage` is optional.
 - A call with no pour net writes exactly what it wrote before.
 
+## Unreleased: the winner's redundant ground tracks are removed too (Row ZR, stage ZR0c)
+
+`route_specctra_dsn` (fastroute): after ZR0b's via sweeps, the prune also tries the winner's
+other ground-pour wires, a whole chain at a time (wires joined end to end through points where
+exactly two of the net's wires meet and no via stands). A chain goes under ZR0b's own test (P5).
+Then, when a chain went, one more via sweep. Design: stage ZR0c in `docs/ZONE_ROUTING_DESIGN.md`.
+No argument changes.
+
+- **The delivered session can hold fewer ground wires than ZR0b left.**
+- **`search.pour_prune` gains `chains_before`, `chains_tried`, `chains_removed` and
+  `chains_kept`** (clause to count, like `vias_kept_with`). `wires_removed` and
+  `track_mm_removed` count every removed wire, chains included.
+- A winner with ground wires and no ground via is no longer `skipped`: the skip reason is now
+  "no via and no wire chain on a ground pour net".
+
 ## Unreleased: the winner's redundant ground vias are removed (Row ZR, stage ZR0b)
 
 `route_specctra_dsn` (fastroute) removes, from the winning session only, the vias of
