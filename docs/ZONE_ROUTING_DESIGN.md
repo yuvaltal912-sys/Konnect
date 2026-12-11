@@ -1980,7 +1980,7 @@ After the search, on the winner only:
 | # | Decision | Reason |
 |---|---|---|
 | P1 | Once a call, on the winner, after the search and before the result is written | A prune costs dozens of KiCad and audit runs; on every judged run it would take the judge lanes for most of the budget |
-| P2 | Scope: the vias of ground pour nets, each with the wires that end at it. No other wire goes | The owner's words are about vias and the routing between the pad and the via. Another ground wire is other copper: where the fill does not cover it, removing it is an electrical choice he did not ask for |
+| P2 | Scope: the vias of ground pour nets, each with the wires that end at it. No other wire goes (replaced by P2' in ZR0c, 2026-12-11) | The owner's words are about vias and the routing between the pad and the via. Another ground wire is other copper: where the fill does not cover it, removing it is an electrical choice he did not ask for |
 | P3 | Only pour nets the audit of the router's session lists as ground (`net_roles.ground`) | On a power pour, vias in parallel carry current, which no check here sees. The audit's role puts the design intent and the netclass before the name |
 | P4 | The unit is a `(via …)` or `(wire …)` block of the session text; blocks the importer would apply as one item are one unit | The session is what the call delivers, and every candidate goes through the importer |
 | P5 | A candidate is kept only when ALL hold. Against the state accepted so far: (a) KiCad's unconnected count is not higher; (b) no KiCad rule's violation count is higher; (c) no entry of the judge's rank key is higher (seconds left out); (e) the audit's unstitched layer changes (3.2) are not more; (g) no audit check that scored is unscored. Against the router's session, with a tolerance: (d) no pour zone layer's filled area is lower; (f) the decoupling loops (4.1) are not fewer measured, the worst and the median not longer, the mean area not larger, and no listed pin's loop longer or larger | (a) is his rule. (b): a pad whose track was its second spoke becomes `starved_thermal`, a stub becomes `track_dangling`. (c): one standard with the search. (d): a fill island whose only link is the via would vanish with no DRC item. (e) and (f): the two checklist items a DRC-only prune made worse on both measured boards. (g): a check that stops scoring leaves the mean and can raise it. The clauses with a tolerance compare with the router's session, so a tolerance cannot add up over many vias |
@@ -2053,7 +2053,7 @@ delivered one.
 ### Limits
 
 - The other ground wires stay (P2). They are harmless copper inside the pour; removing them is
-  a follow-up on the owner's word, with the numbers above.
+  a follow-up on the owner's word, with the numbers above. Done as ZR0c (below), which replaces P2.
 - A via whose stub is split into several wire blocks that meet at a bare point cannot go with
   its whole stub: the group is the via and the wires that end at it. The record counts vias
   kept by a with-wires `rule:track_dangling`; on the two measured boards there was none.
@@ -2066,6 +2066,55 @@ delivered one.
   (the via is the back pour's only link, and KiCad's `isolated_copper` count would rise); with
   two it removes one, with its stub, and keeps the other for the same reason. The numbers
   above are from the owner's boards, as counts.
+
+## ZR0c: the winner's other ground tracks are pruned too (2026-12-11)
+
+The owner, 2026-12-11, after an A/B measurement (fastroute x23-tn, seeds 1-48, one board with the
+pours omitted against the same board with the ground net left unrouted, its pads kept as
+obstacles): routing ground as track costs the signals about 0.5 % to 1 % of their length and, on
+one board, about 4 signal vias, and that board's omitted runs carry about 300 mm of ground track
+that the fill joins anyway. He chose to extend ZR0b to those tracks. Code: `pour_prune.rs`
+(`chains`, `Run::chain_pass`, `Run::phases`).
+
+**P2' (replaces P2).** The prune may remove any wire of a ground pour net of the winner, not only
+the wires that end at a ground via. Every candidate still passes all of P5 against KiCad's refill
+and DRC: a track the fill does not replace stays by (a), a removal that leaves a stub by (b).
+P1 and P3 to P14 and `MAX_CHECKS` are unchanged; the cap is shared by every phase.
+
+- **The unit is a chain:** a maximal run of the net's wire units joined end to end through points
+  where exactly two of the net's wires end and no via of the net stands. Cutting one wire out of a
+  route always leaves two dangling ends, which (b) refuses, so a chain is tried whole. A wire with
+  no whole ends (a `qarc`, numbers that are not whole) is in no chain and stays. A closed ring is
+  one chain. Two nets never join.
+- **Order:** longest first, ties by the text position of the chain's first block. Deterministic.
+- **The loop:** ZR0b's via sweeps (up to 3), then one pass over the chains (each checked whole,
+  no alone retry, no second pass), then one more via sweep only when a chain went.
+- **The record:** `chains_before`, `chains_tried`, `chains_removed`, `chains_kept`; removed chain
+  wires count in `wires_removed` and `track_mm_removed`. The skip "no via on a ground pour net"
+  becomes "no via and no wire chain on a ground pour net".
+
+### As measured (B5, effort M, one call each, counts only)
+
+- **Default key (`pours`):** the winner keeps its planes. Before ZR0c the prune removed nothing
+  (13 checks); with it, 4 of 7 ground chains go (34 checks).
+- **`routing.rank_key` = `routing`:** the winner is pours omitted. 11 of 21 ground vias and 28 of
+  54 chains go (39 tried; the via sweeps took the others' wires first), in 97 checks; the signal
+  copper is unchanged, and every gate passes. The chains that stayed: the rank key 5, a
+  decoupling loop 3, a starved thermal 3, an unconnected pad 2.
+- The prune's time grows with the chains: about 3 minutes on the pours-omitted winner, against
+  under 1 minute with the planes. Values: `target/creation-research/zone-routing/zr0c/MEASURE.md`.
+
+### Limits
+
+- A chain that runs partly outside the fill is refused whole by (a), even where part of it could
+  go. Splitting chains is a later step if the measurement shows it matters.
+- A chain may pass through a pad where exactly two wires meet; removing it whole is then refused
+  when the pad needs either side.
+- The prune runs after the search budget, so a board with many chains can add up to the cap's
+  checks to the call.
+- This session's checks were reduced on the owner's word (2026-12-11, "סשן קצר בלי הרבה
+  בדיקות"): no baseline gate, no `cargo mutants` or `cargo llvm-cov`, one review round, one
+  measured board.
 
 ## ZR1 as built (2026-11-23)
 

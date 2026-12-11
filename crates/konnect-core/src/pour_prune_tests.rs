@@ -1127,10 +1127,24 @@ async fn a_via_refused_with_its_wires_is_tried_alone_and_one_refused_both_ways_s
     assert_eq!(pruned.removed, idx(&[0]));
     assert_eq!(
         script.asked(),
-        vec![idx(&[0, 1]), idx(&[0]), idx(&[0, 2, 3]), idx(&[0, 2])],
+        vec![
+            idx(&[0, 1]),
+            idx(&[0]),
+            idx(&[0, 2, 3]),
+            idx(&[0, 2]),
+            // ZR0c: the chain pass then tries each wire left, in text order.
+            idx(&[0, 1]),
+            idx(&[0, 3]),
+        ],
         "the open via is final: the second sweep asks nothing"
     );
-    assert_eq!(pruned.checks, 4);
+    assert_eq!(pruned.checks, 6);
+    assert_eq!(pruned.chains_tried, 2);
+    assert_eq!(pruned.chains_removed, 0);
+    assert_eq!(
+        pruned.kept_chains,
+        BTreeMap::from([("rule:track_dangling".to_string(), 2)])
+    );
     assert_eq!(pruned.ended_by, "done");
     assert_eq!(
         pruned.kept_with,
@@ -1204,7 +1218,15 @@ async fn no_sweep_follows_one_that_removed_nothing() {
     let script = Script::new(&ses, |_| rule("track_dangling"));
     let pruned = run(&ses, &script).await;
     assert!(pruned.removed.is_empty());
-    assert_eq!(script.asked(), vec![idx(&[0, 1]), idx(&[0]), idx(&[2])]);
+    // ZR0c: the chain pass tries wire 1, which its via no longer splits from nothing.
+    assert_eq!(
+        script.asked(),
+        vec![idx(&[0, 1]), idx(&[0]), idx(&[2]), idx(&[1])]
+    );
+    assert_eq!(
+        pruned.kept_chains,
+        BTreeMap::from([("rule:track_dangling".to_string(), 1)])
+    );
     assert_eq!(
         pruned.kept_with,
         BTreeMap::from([("rule:track_dangling".to_string(), 1)])
@@ -1250,7 +1272,9 @@ async fn an_importer_refusal_is_a_refused_attempt_and_never_final() {
         }
     });
     let pruned = run(&ses, &script).await;
-    assert_eq!(pruned.removed, idx(&[2]));
+    // ZR0c: the chain pass then takes wire 1 (the importer refuses only via 0), and
+    // the one sweep after it asks via 0 alone once more.
+    assert_eq!(pruned.removed, idx(&[1, 2]));
     assert_eq!(
         script.asked(),
         vec![
@@ -1258,14 +1282,17 @@ async fn an_importer_refusal_is_a_refused_attempt_and_never_final() {
             idx(&[0]),
             idx(&[2]),
             idx(&[0, 1, 2]),
-            idx(&[0, 2])
+            idx(&[0, 2]),
+            idx(&[1, 2]),
+            idx(&[0, 1, 2]),
         ],
         "the refused via is asked again in the second sweep"
     );
+    assert_eq!(pruned.chains_removed, 1);
     assert_eq!(pruned.ended_by, "done");
-    assert_eq!(
-        pruned.kept_with,
-        BTreeMap::from([("importer".to_string(), 1)])
+    assert!(
+        pruned.kept_with.is_empty(),
+        "via 0's wire went with its chain, so its old with-wires clause no longer stands"
     );
     assert_eq!(
         pruned.kept_alone,
@@ -1877,4 +1904,207 @@ fn the_keys_the_prune_takes_again_follow_the_mode() {
         ),
         Err("the pruned winner would no longer rank first among the judged runs".to_string())
     );
+}
+
+// ------------------------------------------------------------------- ZR0c chains
+
+/// A session of the given `(net …)` bodies, each `(name, blocks)`.
+fn chain_session(nets: &[(&str, &[&str])]) -> String {
+    let mut body = String::new();
+    for (name, blocks) in nets {
+        body.push_str(&format!("      (net {name}\n"));
+        for block in *blocks {
+            body.push_str(&format!("        {block}\n"));
+        }
+        body.push_str("      )\n");
+    }
+    format!(
+        "(session s\n  (routes\n    (resolution um 10)\n    (network_out\n{body}    )\n  )\n)\n"
+    )
+}
+
+fn chain_units(ses: &str) -> Vec<Unit> {
+    units(ses, &set(&["GND", "VCC"])).unwrap()
+}
+
+fn chain_wires(ses: &str, removed: &[usize]) -> Vec<Vec<usize>> {
+    chains(&chain_units(ses), &idx(removed))
+        .into_iter()
+        .map(|chain| chain.wires)
+        .collect()
+}
+
+/// Three wires end to end, written out of path order: one chain, in path order.
+/// Control: with the middle wire removed, the two ends are no longer joined.
+#[test]
+fn wires_joined_end_to_end_are_one_chain_in_path_order() {
+    let ses = chain_session(&[(
+        "GND",
+        &[
+            "(wire (path F.Cu 2000 1000 0 2000 0))",
+            "(wire (path F.Cu 2000 0 0 1000 0))",
+            "(wire (path F.Cu 2000 3000 0 2000 0))",
+        ],
+    )]);
+    assert_eq!(chain_wires(&ses, &[]), vec![vec![1, 0, 2]]);
+    let chain = &chains(&chain_units(&ses), &idx(&[]))[0];
+    assert!((chain.length_mm - 0.3).abs() < 1e-9, "{}", chain.length_mm);
+    assert_eq!(chain_wires(&ses, &[0]), vec![vec![1], vec![2]]);
+}
+
+/// Three wires that meet at one point: three chains, none through the junction.
+/// Control: two wires at that point (the third removed) are joined.
+#[test]
+fn a_junction_of_three_wires_ends_every_chain_there() {
+    let ses = chain_session(&[(
+        "GND",
+        &[
+            "(wire (path F.Cu 2000 0 0 1000 0))",
+            "(wire (path F.Cu 2000 0 0 0 2000))",
+            "(wire (path F.Cu 2000 0 0 -3000 0))",
+        ],
+    )]);
+    assert_eq!(chain_wires(&ses, &[]), vec![vec![2], vec![1], vec![0]]);
+    assert_eq!(chain_wires(&ses, &[2]), vec![vec![1, 0]]);
+}
+
+/// A via splits two wires that meet at its point. Control: with the via removed they
+/// are one chain.
+#[test]
+fn a_via_splits_chains_at_its_point() {
+    let ses = chain_session(&[(
+        "GND",
+        &[
+            "(via v 1000 0)",
+            "(wire (path F.Cu 2000 0 0 1000 0))",
+            "(wire (path B.Cu 2000 1000 0 3000 0))",
+        ],
+    )]);
+    assert_eq!(chain_wires(&ses, &[]), vec![vec![2], vec![1]]);
+    assert_eq!(chain_wires(&ses, &[0]), vec![vec![1, 2]]);
+}
+
+/// A wire with no whole ends (a qarc) is in no chain and does not join others; two
+/// nets never join at one point. Control: the same point on one net joins.
+#[test]
+fn a_qarc_wire_and_another_net_never_join_a_chain() {
+    let ses = chain_session(&[
+        (
+            "GND",
+            &[
+                "(wire (path F.Cu 2000 0 0 1000 0))",
+                "(wire (qarc F.Cu 2000 1000 0 2000 1000 1000 1000))",
+            ],
+        ),
+        ("VCC", &["(wire (path F.Cu 2000 1000 0 5000 0))"]),
+    ]);
+    assert_eq!(chain_wires(&ses, &[]), vec![vec![2], vec![0]]);
+    let one_net = chain_session(&[(
+        "GND",
+        &[
+            "(wire (path F.Cu 2000 0 0 1000 0))",
+            "(wire (path F.Cu 2000 1000 0 5000 0))",
+        ],
+    )]);
+    assert_eq!(chain_wires(&one_net, &[]), vec![vec![0, 1]]);
+}
+
+/// Longest first; equal lengths in text order. A closed ring is one chain.
+#[test]
+fn chains_come_longest_first_and_a_ring_is_one_chain() {
+    let ses = chain_session(&[(
+        "GND",
+        &[
+            "(wire (path F.Cu 2000 0 50000 1000 50000))",
+            "(wire (path F.Cu 2000 0 60000 1000 60000))",
+            "(wire (path F.Cu 2000 0 70000 4000 70000))",
+            "(wire (path F.Cu 2000 0 0 1000 0))",
+            "(wire (path F.Cu 2000 1000 0 1000 1000))",
+            "(wire (path F.Cu 2000 1000 1000 0 0))",
+        ],
+    )]);
+    let found = chain_wires(&ses, &[]);
+    assert_eq!(found[0], vec![2], "the longest single wire, 0.4 mm");
+    let mut ring = found[1].clone();
+    ring.sort();
+    assert_eq!(ring, vec![3, 4, 5], "the ring, about 0.34 mm");
+    assert_eq!(&found[2..], &[vec![0], vec![1]], "ties in text order");
+}
+
+/// The chain pass: a chain the clauses accept goes whole, a refused one stays with its
+/// clause, and only after a removal does one more via sweep run, which then takes a via
+/// its chain freed. Control: with the chain refused, no extra sweep (see
+/// `no_sweep_follows_one_that_removed_nothing`).
+#[tokio::test]
+async fn the_chain_pass_takes_accepted_chains_and_frees_a_via() {
+    // Units: 0 via at (1000,0); 1 wire (0,0)-(1000,0) ends at the via; 2 wire
+    // (1000,0)-(9000,0) also ends at it; 3 wire (0,5000)-(2000,5000) alone.
+    let ses = chain_session(&[(
+        "GND",
+        &[
+            "(via v 1000 0)",
+            "(wire (path F.Cu 2000 0 0 1000 0))",
+            "(wire (path B.Cu 2000 1000 0 9000 0))",
+            "(wire (path F.Cu 2000 0 5000 2000 5000))",
+        ],
+    )]);
+    let script = Script::new(&ses, |s| {
+        if s.contains(&3) {
+            open()
+        } else if s.contains(&0) && !s.contains(&2) {
+            rule("via_dangling")
+        } else if s.contains(&1) {
+            rule("track_dangling")
+        } else {
+            same()
+        }
+    });
+    let pruned = run(&ses, &script).await;
+    assert_eq!(
+        script.asked(),
+        vec![
+            // Via sweep: with both its wires (wire 1 dangles), then alone.
+            idx(&[0, 1, 2]),
+            idx(&[0]),
+            // Chain pass, longest first: wire 2 goes, wire 3 is open, wire 1 dangles.
+            idx(&[2]),
+            idx(&[2, 3]),
+            idx(&[1, 2]),
+            // One more via sweep: wire 2 gone, so the via goes with wire 1 refused, alone.
+            idx(&[0, 1, 2]),
+            idx(&[0, 2]),
+        ]
+    );
+    assert_eq!(pruned.removed, idx(&[0, 2]));
+    assert_eq!(pruned.chains_tried, 3);
+    assert_eq!(pruned.chains_removed, 1);
+    assert_eq!(
+        pruned.kept_chains,
+        BTreeMap::from([
+            ("rule:track_dangling".to_string(), 1),
+            ("unconnected".to_string(), 1)
+        ])
+    );
+    assert_whole(&script, &pruned);
+}
+
+/// A wire whose two ends are one point, and two wires with the same two ends: each is
+/// one chain, never joined to the wire beside it.
+#[test]
+fn a_self_loop_and_a_two_wire_ring_are_one_chain_each() {
+    let ses = chain_session(&[(
+        "GND",
+        &[
+            "(wire (path F.Cu 2000 0 0 1000 0 0 0))",
+            "(wire (path F.Cu 2000 0 0 -1000 0))",
+            "(wire (path F.Cu 2000 0 9000 1000 9000))",
+            "(wire (path B.Cu 2000 1000 9000 0 9000))",
+        ],
+    )]);
+    let mut found = chain_wires(&ses, &[]);
+    for chain in &mut found {
+        chain.sort();
+    }
+    found.sort();
+    assert_eq!(found, vec![vec![0], vec![1], vec![2, 3]]);
 }
