@@ -220,7 +220,7 @@ fn a_route_that_did_not_succeed_or_left_a_connection_open_fails() {
 }
 
 #[test]
-fn any_protected_change_or_a_missing_installed_konnect_fails() {
+fn any_protected_change_fails_and_a_missing_original_konnect_does_not() {
     let account = tempfile::tempdir().unwrap();
     let installed = account.path().join(INSTALLED_KONNECT);
     std::fs::create_dir_all(installed.parent().unwrap()).unwrap();
@@ -245,6 +245,25 @@ fn any_protected_change_or_a_missing_installed_konnect_fails() {
     assert!(
         !check.pass && check.detail.contains("pcbnew.json"),
         "a new file: {check:?}"
+    );
+
+    // The original Konnect removed before the smoke (as on 2026-11-27): settings only.
+    std::fs::remove_file(settings.join("pcbnew.json")).unwrap();
+    std::fs::remove_file(&installed).unwrap();
+    let settings_only = protected_hashes(account.path());
+    let check = protected_check(&settings_only, &protected_hashes(account.path()));
+    assert!(
+        check.pass && check.detail.contains("no original installed Konnect"),
+        "{check:?}"
+    );
+    // It going away during the smoke is still a change.
+    std::fs::write(&installed, "installed").unwrap();
+    let with_it = protected_hashes(account.path());
+    std::fs::remove_file(&installed).unwrap();
+    let check = protected_check(&with_it, &protected_hashes(account.path()));
+    assert!(
+        !check.pass && check.detail.contains(INSTALLED_KONNECT),
+        "{check:?}"
     );
 
     let empty = tempfile::tempdir().unwrap();
