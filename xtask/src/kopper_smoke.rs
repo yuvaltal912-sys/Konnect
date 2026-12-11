@@ -34,7 +34,9 @@ const BOARD: &str = "specctra_pours_routing";
 /// The macOS kicad-cli.
 const KICAD_CLI: &str = "/Applications/KiCad/KiCad.app/Contents/MacOS/kicad-cli";
 
-/// The installed Konnect, under the account's home; the smoke fails if it changes.
+/// The original installed Konnect, under the account's home: the smoke fails if it
+/// changes, appears or goes away. Since the owner removed it (2026-11-27) it is
+/// usually absent, which is fine.
 const INSTALLED_KONNECT: &str = ".local/share/konnect/bin/konnect";
 
 /// The owner's KiCad settings, under the account's home: every regular file below
@@ -188,8 +190,9 @@ pub fn protected_hashes(account: &Path) -> std::collections::BTreeMap<String, St
     hashes
 }
 
-/// Nothing protected changed, appeared or went away, and the installed Konnect
-/// was there to be checked.
+/// Nothing protected changed, appeared or went away, and at least one protected file
+/// was there to be checked (nothing at all is not a pass). The original installed
+/// Konnect is checked when it is there; its absence alone does not fail.
 pub fn protected_check(
     before: &std::collections::BTreeMap<String, String>,
     after: &std::collections::BTreeMap<String, String>,
@@ -203,16 +206,18 @@ pub fn protected_check(
         .into_iter()
         .collect();
     let installed = before.contains_key(INSTALLED_KONNECT);
+    let settings = before.len() - usize::from(installed);
     check(
         "protected files unchanged",
-        installed && changed.is_empty(),
-        if !installed {
-            format!("the installed Konnect ({INSTALLED_KONNECT}) was not found to check")
+        !before.is_empty() && changed.is_empty(),
+        if before.is_empty() {
+            "no protected file was found to check".to_string()
         } else if changed.is_empty() {
-            format!(
-                "the installed Konnect and {} KiCad settings files",
-                before.len() - 1
-            )
+            if installed {
+                format!("the installed Konnect and {settings} KiCad settings files")
+            } else {
+                format!("{settings} KiCad settings files (no original installed Konnect)")
+            }
         } else {
             format!("changed: {}", changed.join(", "))
         },
