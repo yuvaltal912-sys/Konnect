@@ -1037,11 +1037,11 @@ fn kept(
 ///    `current` is that check. Else its clauses are the via's alone clauses, and when
 ///    they hold `unconnected` or `fill` the via is final (P6).
 ///    An importer refusal is a refused attempt (clause `importer`), never final.
-/// 2b. ZR0c: one pass over [`chains`] of the units not removed, longest first: each
+/// 3. ZR0c: one pass over [`chains`] of the units not removed, longest first: each
 ///    chain is checked whole and taken when [`refusals`] is empty, else its clauses are
 ///    the chain's. When the pass removed a chain, one more via sweep as in 2.
-/// 3. Before every check: when `checks == MAX_CHECKS` the loop ends `check_cap`.
-/// 4. A check that returns an error ends the loop `check_error` with the state accepted
+/// 4. Before every check: when `checks == MAX_CHECKS` the loop ends `check_cap`.
+/// 5. A check that returns an error ends the loop `check_error` with the state accepted
 ///    so far (P10).
 ///
 /// So `current` is always the result of one real check of exactly `removed`; by (a),
